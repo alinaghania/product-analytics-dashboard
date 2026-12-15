@@ -1,10 +1,19 @@
 // Server-side App Store Connect API client — read-only, used by the revenue
-// agent to date releases and subscription price changes.
+// agent to date releases and subscription price changes, and by the Finance
+// page for Apple's sales and financial reports.
 // Requires ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY (content of the .p8) and
-// ASC_APP_ID. Tokens are ES256 JWTs valid ≤ 20 min; we mint one per 10 min.
+// ASC_APP_ID; the reports also need ASC_VENDOR_NUMBER and a key with the
+// Finance role. Tokens are ES256 JWTs valid ≤ 20 min; we mint one per 10 min.
 
 import "server-only"
 import crypto from "node:crypto"
+import { promisify } from "node:util"
+import { gunzip } from "node:zlib"
+
+const gunzipAsync = promisify(gunzip)
+
+/** Missing configuration or permission — its message is safe to show in the UI. */
+export class AppStoreConnectConfigError extends Error {}
 
 const BASE_URL = "https://api.appstoreconnect.apple.com"
 
@@ -185,4 +194,120 @@ export async function fetchAscReviews(max = 400): Promise<AscReview[]> {
   }
   // The last page can overshoot `max` (pages hold up to 200 reviews).
   return reviews.slice(0, max)
+}
+
+// ── Sales & financial reports (gzipped TSV) ─────────────────────────────────
+
+/** Amounts per ISO currency code. */
+export type CurrencyAmounts = Record<string, number>
+
+type ReportResult = { tsv: string } | { missing: "pending" | "none" }
+
+async function ascReport(path: string, params: Record<string, string>): Promise<ReportResult> {
+  const vendor = process.env.ASC_VENDOR_NUMBER
+  if (!vendor) throw new AppStoreConnectConfigError("App Store Connect : ASC_VENDOR_NUMBER manquant")
+  const query = new URLSearchParams({ ...params, "filter[vendorNumber]": vendor })
+  const response = await fetch(`${BASE_URL}${path}?${query}`, {
+    headers: { Authorization: `Bearer ${getToken()}`, Accept: "application/a-gzip" },
+    cache: "no-store",
+  })
+  if (response.status === 404) {
+    // Same status for "no sales that day" and "not published yet": only the text differs.
+    const body = await response.text().catch(() => "")
+    return { missing: body.includes("not available yet") ? "pending" : "none" }
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new AppStoreConnectConfigError(
+      "App Store Connect : la clé API n'a pas accès aux rapports de ventes et finances (rôle Finance requis)",
+    )
+  }
+  if (!response.ok) {
+    const body = await response.text().catch(() => "")
+    throw new Error(`App Store Connect ${path} → ${response.status}: ${body.slice(0, 200)}`)
+  }
+  return { tsv: (await gunzipAsync(Buffer.from(await response.arrayBuffer()))).toString("utf8") }
+}
+
+/** Apple writes dates as MM/DD/YYYY. */
+const isoDate = (us: string) => `${us.slice(6, 10)}-${us.slice(0, 2)}-${us.slice(3, 5)}`
+
+function addAmount(amounts: CurrencyAmounts, currency: string, value: number) {
+  if (currency && Number.isFinite(value) && value !== 0) amounts[currency] = (amounts[currency] ?? 0) + value
+}
+
+/** Fails loudly if Apple renames a column: a missing one would silently read as 0 €. */
+function columnIndex(header: string[], name: string): number {
+  const index = header.indexOf(name)
+  if (index < 0) throw new Error(`App Store Connect : colonne « ${name} » absente du rapport`)
+  return index
+}
+
+export interface AscFinancePeriod {
+  start: string
+  end: string
+  /** Net proceeds Apple owes for the period (after commission and taxes, refunds deducted). */
+  proceeds: CurrencyAmounts
+}
+
+/**
+ * Apple's financial report for one fiscal month (`fiscalMonth` = "FY-MM",
+ * October = 01), all regions. null until Apple publishes it, a few days after
+ * the month closes.
+ */
+export async function fetchAscFinancePeriod(fiscalMonth: string): Promise<AscFinancePeriod | null> {
+  const report = await ascReport("/v1/financeReports", {
+    "filter[regionCode]": "Z1",
+    "filter[reportDate]": fiscalMonth,
+    "filter[reportType]": "FINANCE_DETAIL",
+  })
+  if (!("tsv" in report)) return null
+
+  // Layout: "Start Date"/"End Date" lines, a header row, the transactions,
+  // then a blank line and a per-country summary we don't need.
+  const lines = report.tsv.split("\n")
+  const field = (name: string) => lines.find((l) => l.startsWith(`${name}\t`))?.split("\t")[1] ?? ""
+  const start = field("Start Date")
+  const end = field("End Date")
+  const headerAt = lines.findIndex((l) => l.startsWith("Transaction Date\t"))
+  if (!start || !end || headerAt < 0) throw new Error(`Rapport financier Apple ${fiscalMonth} illisible`)
+  const header = lines[headerAt].split("\t")
+  const amountCol = columnIndex(header, "Extended Partner Share")
+  const currencyCol = columnIndex(header, "Partner Share Currency")
+
+  const proceeds: CurrencyAmounts = {}
+  for (const line of lines.slice(headerAt + 1)) {
+    if (!line.trim()) break
+    const cells = line.split("\t")
+    addAmount(proceeds, cells[currencyCol], Number(cells[amountCol]))
+  }
+  return { start: isoDate(start), end: isoDate(end), proceeds }
+}
+
+/**
+ * Net proceeds of one day by currency, from the daily Sales report (developer
+ * proceeds = price minus Apple's commission and taxes; refunds count negative).
+ * null while Apple hasn't published that day (the next morning, Pacific time).
+ */
+export async function fetchAscDailyProceeds(date: string): Promise<CurrencyAmounts | null> {
+  const report = await ascReport("/v1/salesReports", {
+    "filter[frequency]": "DAILY",
+    "filter[reportType]": "SALES",
+    "filter[reportSubType]": "SUMMARY",
+    "filter[version]": "1_0",
+    "filter[reportDate]": date,
+  })
+  if (!("tsv" in report)) return report.missing === "pending" ? null : {}
+
+  const [headerLine, ...rows] = report.tsv.split("\n")
+  const header = headerLine.split("\t")
+  const unitsCol = columnIndex(header, "Units")
+  const proceedsCol = columnIndex(header, "Developer Proceeds")
+  const currencyCol = columnIndex(header, "Currency of Proceeds")
+
+  const proceeds: CurrencyAmounts = {}
+  for (const row of rows) {
+    const cells = row.split("\t")
+    addAmount(proceeds, cells[currencyCol]?.trim(), Number(cells[unitsCol]) * Number(cells[proceedsCol]))
+  }
+  return proceeds
 }

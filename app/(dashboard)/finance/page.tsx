@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { format } from "date-fns"
 import { fr } from "date-fns/locale"
 import { Header } from "@/components/dashboard/header"
@@ -12,8 +12,10 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { AgentAnswer } from "@/components/revenue-agent/agent-answer"
 import { AgentChart } from "@/components/revenue-agent/agent-chart"
 import { DeepProgressView, DeepReportView } from "@/components/revenue-agent/deep-report"
+import { PayoutForecast } from "@/components/finance/payout-forecast"
 import {
   askRevenueAgent,
+  fetchFinanceForecast,
   runDeepAnalysis,
   type DeepProgress,
   type DeepReport,
@@ -35,7 +37,8 @@ type Turn =
   // cachedAt: the report was produced earlier today for the same question (server cache).
   | { role: "deep"; content: string; report: DeepReport; question: string | null; cachedAt: Date | null }
 
-export default function RevenueAgentPage() {
+export default function FinancePage() {
+  const forecastQuery = useQuery({ queryKey: ["finance-forecast"], queryFn: fetchFinanceForecast })
   const [question, setQuestion] = useState("")
   const [turns, setTurns] = useState<Turn[]>([])
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -61,6 +64,8 @@ export default function RevenueAgentPage() {
   const error = askMutation.error ?? deepMutation.error
 
   useEffect(() => {
+    // Not on mount: the payouts forecast at the top must stay in view.
+    if (turns.length === 0 && !isPending) return
     bottomRef.current?.scrollIntoView({ behavior: "smooth" })
   }, [turns.length, isPending])
 
@@ -103,11 +108,16 @@ export default function RevenueAgentPage() {
   return (
     <div className="flex flex-col">
       <Header
-        title="Agent Revenus"
-        description="Pose une question sur les abonnements : l'agent croise RevenueCat, App Store, prix, releases et acquisition."
+        title="Finance"
+        description="Ce qu'Apple et Google vont te verser, puis l'agent pour creuser."
+        onReloadAll={async () => {
+          await forecastQuery.refetch()
+        }}
       />
 
       <div className="mx-auto w-full max-w-3xl flex-1 space-y-4 p-6">
+        <PayoutForecast forecast={forecastQuery.data} isLoading={forecastQuery.isLoading} error={forecastQuery.error} />
+
         {turns.length === 0 && (
           <button
             type="button"

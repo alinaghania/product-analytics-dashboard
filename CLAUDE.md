@@ -123,6 +123,7 @@ app/(dashboard)/
 ├── chats/[conversationId]/page.tsx # Message viewer
 ├── photos/page.tsx                 # Photo tracking analytics
 ├── gamification/page.tsx           # Gamification metrics
+├── finance/page.tsx                # Store payouts forecast (Apple + Google) + revenue agent
 └── routines/page.tsx               # User routines analytics
 ```
 
