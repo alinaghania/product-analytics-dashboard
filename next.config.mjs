@@ -18,6 +18,8 @@ const nextConfig = {
     root: projectRoot,
   },
   outputFileTracingRoot: projectRoot,
+  // The revenue agent page became Finance: keep old links working.
+  redirects: async () => [{ source: "/revenue-agent", destination: "/finance", permanent: false }],
 }
 
 export default nextConfig

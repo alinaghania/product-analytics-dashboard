@@ -486,3 +486,43 @@ export interface ActiveSubscriptionsByPlan {
   annual: PlanSubscriptions
   activeTrials: number
 }
+
+// ============= Finance (store payouts) =============
+
+export type PayoutStore = "apple" | "google"
+
+export const PAYOUT_STORE_LABELS: Record<PayoutStore, string> = { apple: "Apple", google: "Google" }
+
+/**
+ * How a payout amount is known:
+ * - confirmed: Apple's financial report for the period (what Apple owes);
+ * - measured: period over, sum of its recorded sales;
+ * - inProgress: sales so far + the recent pace for the days left;
+ * - projected: future period at the recent pace.
+ */
+export type PayoutBasis = "confirmed" | "measured" | "inProgress" | "projected"
+
+/** One store transfer to the bank account, amounts in EUR net of commission and taxes. */
+export interface StorePayout {
+  store: PayoutStore
+  periodStart: string // yyyy-MM-dd
+  periodEnd: string
+  /** Estimated: Apple ≈ 33 days after its fiscal month, Google around the 15th of the next month. */
+  payDate: string
+  amount: number
+  basis: PayoutBasis
+  /** inProgress only: what the period has already earned. */
+  earnedSoFar?: number
+}
+
+export interface FinanceForecast {
+  /** Europe/Paris day the forecast was computed for. */
+  today: string
+  /** Transfers not paid yet, by date, through December 31 of next year. */
+  payouts: StorePayout[]
+  /** Net EUR per month at the pace of the last 3 closed months; null: store unavailable. */
+  monthlyRate: Record<PayoutStore, number | null>
+  warnings: string[]
+  /** A store failed to load: the forecast is partial. */
+  degraded: boolean
+}

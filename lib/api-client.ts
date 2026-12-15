@@ -19,6 +19,7 @@ import type {
   ChatFeedbackStats,
   ContactChannel,
   ContactEntry,
+  FinanceForecast,
   OnboardingAnalytics,
   PremiumAcquisitionMetrics,
   RevenueCatMetricsSummary,
@@ -911,10 +912,18 @@ export async function fetchRoutines(from: string, to: string) {
   }))
 }
 
+// ============= RevenueCat =============
+
 export async function fetchRevenueCatMetrics(month?: string): Promise<RevenueCatMetricsSummary> {
   return apiFetch<RevenueCatMetricsSummary>("/api/revenuecat/metrics", { month })
 }
 
 export async function fetchActiveSubscriptionsByPlan(): Promise<ActiveSubscriptionsByPlan> {
   return apiFetch<ActiveSubscriptionsByPlan>("/api/revenuecat/subscriptions")
+}
+
+// ============= Finance =============
+
+export async function fetchFinanceForecast(): Promise<FinanceForecast> {
+  return apiFetch<FinanceForecast>("/api/finance/forecast")
 }
